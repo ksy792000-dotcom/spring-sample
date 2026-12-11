@@ -46,20 +46,28 @@ pipeline {
 
         stage('Deploy') {
             steps {
-                // 비밀번호는 Jenkins Credentials에서 주입 (sshpass 필요: Jenkins 에이전트에 설치)
+                // 비밀번호는 Jenkins Credentials에서 주입.
+                // sshpass 없이 OpenSSH의 SSH_ASKPASS 기능으로 비밀번호를 전달한다 (OpenSSH 8.4 이상).
                 withCredentials([usernamePassword(credentialsId: env.SSH_CREDENTIAL,
                                                   usernameVariable: 'DEPLOY_USER',
-                                                  passwordVariable: 'SSHPASS')]) {
+                                                  passwordVariable: 'SSH_PASSWORD')]) {
                     sh '''
                         set -e
                         JAR_FILE=$(ls build/libs/*.jar | grep -v -- '-plain.jar' | head -n 1)
-                        SSH_OPTS="-o StrictHostKeyChecking=no"
+                        SSH_OPTS="-o StrictHostKeyChecking=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no"
                         TARGET="$DEPLOY_USER@$DEPLOY_HOST"
 
-                        sshpass -e ssh $SSH_OPTS $TARGET "mkdir -p $DEPLOY_DIR"
-                        sshpass -e scp $SSH_OPTS "$JAR_FILE" $TARGET:$DEPLOY_DIR/app.jar.new
-                        sshpass -e scp $SSH_OPTS scripts/deploy.sh $TARGET:$DEPLOY_DIR/deploy.sh
-                        sshpass -e ssh $SSH_OPTS $TARGET "chmod +x $DEPLOY_DIR/deploy.sh && $DEPLOY_DIR/deploy.sh $DEPLOY_DIR $APP_PORT"
+                        # 비밀번호를 출력하는 임시 askpass 스크립트 (비밀번호 자체는 파일에 쓰지 않음)
+                        ASKPASS_FILE=$(mktemp)
+                        trap 'rm -f "$ASKPASS_FILE"' EXIT
+                        printf '%s\\n' '#!/bin/sh' 'echo "$SSH_PASSWORD"' > "$ASKPASS_FILE"
+                        chmod 700 "$ASKPASS_FILE"
+                        export SSH_ASKPASS="$ASKPASS_FILE" SSH_ASKPASS_REQUIRE=force DISPLAY=none
+
+                        ssh $SSH_OPTS $TARGET "mkdir -p $DEPLOY_DIR"
+                        scp $SSH_OPTS "$JAR_FILE" $TARGET:$DEPLOY_DIR/app.jar.new
+                        scp $SSH_OPTS scripts/deploy.sh $TARGET:$DEPLOY_DIR/deploy.sh
+                        ssh $SSH_OPTS $TARGET "chmod +x $DEPLOY_DIR/deploy.sh && $DEPLOY_DIR/deploy.sh $DEPLOY_DIR $APP_PORT"
                     '''
                 }
             }
